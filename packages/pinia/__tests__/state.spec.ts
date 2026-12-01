@@ -1,6 +1,16 @@
 import { beforeEach, describe, it, expect, vi, Mock } from 'vitest'
 import { createPinia, defineStore, setActivePinia, skipHydrate } from '../src'
-import { computed, nextTick, reactive, ref, watch, customRef } from 'vue'
+import { mount } from '@vue/test-utils'
+import {
+  computed,
+  defineComponent,
+  h,
+  nextTick,
+  reactive,
+  ref,
+  watch,
+  customRef,
+} from 'vue'
 
 describe('State', () => {
   beforeEach(() => {
@@ -596,6 +606,128 @@ describe('State', () => {
       expect(main.items).toEqual([])
       main.items.push(4)
       expect(main.items).toEqual([4])
+    })
+  })
+
+  describe('replacing $state', () => {
+    it('component reads the whole assigned state, including new keys', async () => {
+      const pinia = createPinia()
+      setActivePinia(pinia)
+
+      const useForm = defineStore('form-backfill', () => {
+        const name = ref('')
+        const tags = ref<string[]>([])
+        const profile = reactive({ city: '' })
+        return { name, tags, profile }
+      })
+
+      const store = useForm(pinia)
+
+      const FormView = defineComponent({
+        setup() {
+          const form = useForm(pinia)
+          return () =>
+            h('div', { class: 'form' }, [
+              h('span', { class: 'name' }, form.name),
+              h('span', { class: 'tags' }, form.tags.join(',')),
+              h('span', { class: 'city' }, form.profile.city),
+              h(
+                'span',
+                { class: 'extra' },
+                (form as unknown as Record<string, string>).extraColumn ?? ''
+              ),
+            ])
+        },
+      })
+
+      const wrapper = mount(FormView, { global: { plugins: [pinia] } })
+
+      expect(wrapper.find('.name').text()).toBe('')
+      expect(wrapper.find('.city').text()).toBe('')
+
+      // a whole record coming from the backend refills the form, including a
+      // column that was not declared when the setup store was created
+      store.$state = {
+        name: 'Ada',
+        tags: ['vue', 'pinia'],
+        profile: { city: 'Shanghai' },
+        extraColumn: 'column-9',
+      } as any
+
+      await nextTick()
+
+      expect(wrapper.find('.name').text()).toBe('Ada')
+      expect(wrapper.find('.tags').text()).toBe('vue,pinia')
+      expect(wrapper.find('.city').text()).toBe('Shanghai')
+      expect(wrapper.find('.extra').text()).toBe('column-9')
+
+      expect((store as unknown as Record<string, string>).extraColumn).toBe(
+        'column-9'
+      )
+      expect(
+        (store.$state as unknown as Record<string, unknown>).extraColumn
+      ).toBe('column-9')
+
+      // edits made after the backfill mutate the same data that gets saved
+      store.name = 'Ada Lovelace'
+      store.tags.push('ts')
+      await nextTick()
+
+      expect(wrapper.find('.name').text()).toBe('Ada Lovelace')
+      expect(wrapper.find('.tags').text()).toBe('vue,pinia,ts')
+      expect(store.$state).toMatchObject({
+        name: 'Ada Lovelace',
+        tags: ['vue', 'pinia', 'ts'],
+        profile: { city: 'Shanghai' },
+        extraColumn: 'column-9',
+      })
+
+      wrapper.unmount()
+    })
+
+    it('writes snapshots back into existing containers and notifies once', async () => {
+      const pinia = createPinia()
+      setActivePinia(pinia)
+
+      const useForm = defineStore('form-container', () => {
+        const form = reactive({ name: 'old', tags: ['a'] as string[] })
+        return { form }
+      })
+
+      const store = useForm(pinia)
+      const originalForm = store.form
+      const mutations: Array<{ type: string; name: string }> = []
+      store.$subscribe((mutation, state) => {
+        mutations.push({ type: mutation.type, name: state.form.name })
+      })
+
+      store.$state = {
+        form: { name: 'backfilled', tags: ['x', 'y'], extra: 1 },
+      } as any
+
+      await nextTick()
+      await nextTick()
+
+      // the store keeps using the same reactive container the template binds to
+      expect(store.form).toBe(originalForm)
+      expect(store.form.name).toBe('backfilled')
+      expect(store.form.tags).toEqual(['x', 'y'])
+      expect((store.form as unknown as Record<string, number>).extra).toBe(1)
+      expect(store.$state.form.name).toBe('backfilled')
+
+      // one whole assignment is a single subscription notification
+      expect(mutations).toEqual([
+        { type: 'patch function', name: 'backfilled' },
+      ])
+
+      // editing the backfilled form is what gets serialized when saving
+      store.form.name = 'edited twice'
+      store.form.tags.push('z')
+      expect(JSON.parse(JSON.stringify(store.form))).toMatchObject({
+        name: 'edited twice',
+        tags: ['x', 'y', 'z'],
+        extra: 1,
+      })
     })
   })
 })

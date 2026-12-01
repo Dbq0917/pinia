@@ -116,6 +116,90 @@ function mergeReactiveObjects<
   return target
 }
 
+/**
+ * Recursively writes a whole state snapshot into an existing state tree while
+ * preserving the containers already referenced by the store.
+ *
+ * Plain objects with a matching shape are updated in place so the reactive
+ * objects and refs returned by a setup store keep their identity (the store
+ * itself holds the same references as the state tree). Arrays, `Set` and
+ * `Map` are rebuilt from the snapshot inside their existing container. Values
+ * whose shape changes are returned as-is so the caller assigns them normally.
+ *
+ * @internal
+ */
+function reconcileStateValue(current: unknown, next: unknown): unknown {
+  if (current === next) return current
+  if (Array.isArray(current) && Array.isArray(next)) {
+    // skip when both sides share the same underlying container (e.g. the live
+    // state is assigned back), otherwise clearing would empty the snapshot
+    if (toRaw(current) !== toRaw(next)) {
+      current.length = 0
+      current.push(...next)
+    }
+    return current
+  }
+  if (current instanceof Set && next instanceof Set) {
+    if (toRaw(current) !== toRaw(next)) {
+      current.clear()
+      next.forEach((value) => current.add(value))
+    }
+    return current
+  }
+  if (current instanceof Map && next instanceof Map) {
+    if (toRaw(current) !== toRaw(next)) {
+      current.clear()
+      next.forEach((value, key) => current.set(key, value))
+    }
+    return current
+  }
+  if (isPlainObject(current) && isPlainObject(next)) {
+    for (const key in next) {
+      if (!Object.hasOwn(next, key)) continue
+      const currentValue = (current as StateTree)[key]
+      const reconciledValue = reconcileStateValue(currentValue, next[key])
+      if (reconciledValue !== currentValue) {
+        ;(current as StateTree)[key] = reconciledValue
+      }
+    }
+    return current
+  }
+  return next
+}
+
+/**
+ * Applies a whole `$state` assignment. The snapshot is reconciled into the
+ * state tree in place, and keys introduced by the snapshot are exposed on the
+ * store through a ref linked to the state tree so they can be read directly on
+ * the store and stay reactive.
+ *
+ * @internal
+ */
+function replaceStoreState(
+  store: StoreGeneric,
+  state: StateTree,
+  nextState: StateTree
+): void {
+  if (nextState == null || typeof nextState !== 'object') return
+
+  for (const key in nextState) {
+    if (!Object.hasOwn(nextState, key)) continue
+    const currentValue = state[key]
+    const reconciledValue = reconcileStateValue(currentValue, nextState[key])
+    if (reconciledValue !== currentValue) {
+      state[key] = reconciledValue
+    }
+  }
+
+  const rawStore = toRaw(store)
+  for (const key in nextState) {
+    if (!Object.hasOwn(nextState, key)) continue
+    // the store already exposes the setup state, getters, actions and plugins
+    if (Object.hasOwn(rawStore, key)) continue
+    ;(store as Record<string, unknown>)[key] = toRef(state, key)
+  }
+}
+
 const skipHydrateSymbol = __DEV__
   ? Symbol('pinia:skipHydration')
   : /* istanbul ignore next */ Symbol()
@@ -607,8 +691,11 @@ function createSetupStore<
         throw new Error('cannot set hotState')
       }
       $patch(($state) => {
-        // @ts-expect-error: FIXME: shouldn't error?
-        assign($state, state)
+        replaceStoreState(
+          store as unknown as StoreGeneric,
+          $state as StateTree,
+          state as StateTree
+        )
       })
     },
   })
