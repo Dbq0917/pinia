@@ -10,7 +10,15 @@ import {
   shouldHydrate,
   skipHydrate,
 } from '../src'
-import { Component, createSSRApp, inject, ref, computed, customRef } from 'vue'
+import {
+  Component,
+  createSSRApp,
+  inject,
+  ref,
+  computed,
+  customRef,
+  reactive,
+} from 'vue'
 import { renderToString, ssrInterpolate } from '@vue/server-renderer'
 import { useUserStore } from './pinia/stores/user'
 import { useCartStore } from './pinia/stores/cart'
@@ -242,6 +250,59 @@ describe('SSR', () => {
       }
 
       expect(await renderToString(app)).toBe('<button>3;6;Eduardo</button>')
+    })
+
+    it('hydrates the same state into setup and option stores consistently', () => {
+      const createServerState = () => ({
+        filters: {
+          columns: {
+            status: { visible: true },
+          },
+        },
+      })
+
+      const useOptionsStore = defineStore('options-filters', {
+        state: () => ({
+          filters: {
+            columns: {
+              status: { visible: false },
+              legacy: { visible: true },
+            },
+            sort: { key: 'id', direction: 'desc' as 'asc' | 'desc' },
+          },
+          search: 'default search',
+        }),
+      })
+
+      const useSetupStore = defineStore('setup-filters', () => {
+        const filters = reactive({
+          columns: {
+            status: { visible: false },
+            legacy: { visible: true },
+          },
+          sort: { key: 'id', direction: 'desc' as 'asc' | 'desc' },
+        })
+        const search = ref('default search')
+
+        return { filters, search }
+      })
+
+      const pinia = createPinia()
+      setActivePinia(pinia)
+      pinia.state.value['options-filters'] = createServerState()
+      pinia.state.value['setup-filters'] = createServerState()
+
+      const optionsStore = useOptionsStore()
+      const setupStore = useSetupStore()
+
+      expect(Object.keys(setupStore.$state)).toEqual(
+        Object.keys(optionsStore.$state)
+      )
+      expect(setupStore.$state).toEqual(optionsStore.$state)
+      expect(setupStore.$state.filters.columns).not.toHaveProperty('legacy')
+      expect(optionsStore.$state.filters.columns).not.toHaveProperty('legacy')
+      expect(setupStore.$state.search).toBe('default search')
+      expect(optionsStore.$state.search).toBe('default search')
     })
 
     it('store can be changed before rendering', async () => {

@@ -116,6 +116,67 @@ function mergeReactiveObjects<
   return target
 }
 
+/**
+ * Hydrates a reactive object with the server state, replacing any values
+ * removed by the server instead of merging them with the declared defaults.
+ * Unlike `$patch`, this is only used when creating the store from an initial
+ * state.
+ */
+function hydrateReactiveObject<
+  T extends
+    | Record<any, unknown>
+    | Map<unknown, unknown>
+    | Set<unknown>
+    | unknown[],
+>(target: T, patchToApply: _DeepPartial<T>): T {
+  if (target instanceof Map && patchToApply instanceof Map) {
+    target.clear()
+    patchToApply.forEach((value, key) => target.set(key, value))
+  } else if (target instanceof Set && patchToApply instanceof Set) {
+    target.clear()
+    patchToApply.forEach(target.add, target)
+  } else if (Array.isArray(target) && Array.isArray(patchToApply)) {
+    target.length = 0
+    patchToApply.forEach((value) => target.push(value))
+  } else if (isPlainObject(target) && isPlainObject(patchToApply)) {
+    // Keys missing from the server state were removed and must not be
+    // restored from the declared default state.
+    for (const key in target) {
+      if (Object.hasOwn(target, key) && !Object.hasOwn(patchToApply, key)) {
+        delete target[key]
+      }
+    }
+
+    for (const key in patchToApply) {
+      if (!Object.hasOwn(patchToApply, key)) continue
+      const subPatch = patchToApply[key]
+      const targetValue = target[key]
+      if (
+        isPlainObject(targetValue) &&
+        isPlainObject(subPatch) &&
+        Object.hasOwn(target, key) &&
+        !isRef(subPatch) &&
+        !isReactive(subPatch)
+      ) {
+        hydrateReactiveObject(targetValue, subPatch)
+        const targetRef = toRaw(target)[key]
+        if (isRef(targetRef) && isShallow(targetRef)) triggerRef(targetRef)
+      } else {
+        // @ts-expect-error: subPatch is a valid value
+        target[key] = subPatch
+      }
+    }
+  } else {
+    // Fall back to the regular merge for mismatched value types.
+    mergeReactiveObjects(
+      target as Record<any, unknown>,
+      patchToApply as _DeepPartial<Record<any, unknown>>
+    )
+  }
+
+  return target
+}
+
 const skipHydrateSymbol = __DEV__
   ? Symbol('pinia:skipHydration')
   : /* istanbul ignore next */ Symbol()
@@ -171,6 +232,16 @@ function createOptionsStore<
     if (!initialState && (!__DEV__ || !hot)) {
       /* istanbul ignore if */
       pinia.state.value[id] = state ? state() : {}
+    } else if (initialState) {
+      const defaultState: StateTree = state ? state() : {}
+      for (const key in defaultState) {
+        if (
+          Object.hasOwn(defaultState, key) &&
+          !Object.hasOwn(initialState, key)
+        ) {
+          initialState[key] = defaultState[key]
+        }
+      }
     }
 
     // avoid creating a state in pinia.state.value
@@ -525,21 +596,19 @@ function createSetupStore<
         // can just skip that
       } else if (!isOptionsStore) {
         // in setup stores we must hydrate the state and sync pinia state tree with the refs the user just created
-        if (initialState && shouldHydrate(prop)) {
+        if (
+          initialState &&
+          shouldHydrate(prop) &&
+          Object.hasOwn(initialState, key)
+        ) {
           if (isRef(prop)) {
             prop.value = initialState[key as keyof UnwrapRef<S>]
           } else {
-            // clear keyed collections to avoid merging during hydration any
-            // default values done here rather than mergeReactiveObjects to
-            // keep `$patch` merging behavior
-            if (prop instanceof Set || prop instanceof Map) {
-              prop.clear()
-            } else if (Array.isArray(prop)) {
-              prop.length = 0
-            }
-            // probably a reactive object, lets recursively assign.
+            // probably a reactive object, replace its contents with the
+            // server state. This is kept separate from `$patch` so partial
+            // updates keep merging into the existing state.
             // @ts-expect-error: prop is unknown
-            mergeReactiveObjects(prop, initialState[key])
+            hydrateReactiveObject(prop, initialState[key])
           }
         }
         // transfer the ref to the pinia state to keep everything in sync
