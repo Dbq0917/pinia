@@ -678,6 +678,16 @@ function createSetupStore<
               if (isShallow(newStoreProperty)) {
                 triggerRef(newStoreProperty)
               }
+            } else if (
+              (newStateTarget instanceof Map &&
+                oldStateSource instanceof Map) ||
+              (newStateTarget instanceof Set && oldStateSource instanceof Set)
+            ) {
+              // Keyed collections are recreated by the new setup and the new
+              // actions close over that fresh container. Move the existing
+              // records into it so the action closures and `store.$state`
+              // share the same Map/Set instead of keeping the old one.
+              mergeReactiveObjects(newStateTarget, oldStateSource)
             } else {
               // transfer the ref
               newStore.$state[stateKey] = oldStateSource

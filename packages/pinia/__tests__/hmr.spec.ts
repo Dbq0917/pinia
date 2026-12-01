@@ -330,6 +330,96 @@ describe('HMR', () => {
           runtime: 'added',
         })
       })
+
+      it('migrates reactive Map records into the new container on HMR', () => {
+        const useStore = defineStore('id', () => {
+          const skus = reactive(
+            new Map<string, { qty: number; version: string }>([
+              ['sku-1', { qty: 1, version: 'v1' }],
+            ])
+          )
+
+          function changeQty(id: string, delta: number) {
+            const sku = skus.get(id)
+            if (sku) sku.qty += delta
+          }
+
+          return { skus, changeQty }
+        })
+        const store: any = useStore()
+
+        store.changeQty('sku-1', 1)
+        store.skus.set('sku-2', { qty: 4, version: 'v1' })
+        expect(store.skus.get('sku-1')).toEqual({ qty: 2, version: 'v1' })
+
+        // simulate a HMR that updates the page copy while keeping the SKU map
+        defineStore('id', () => {
+          const skus = reactive(
+            new Map<string, { qty: number; version: string }>([
+              ['sku-1', { qty: 1, version: 'v2' }],
+            ])
+          )
+
+          function changeQty(id: string, delta: number) {
+            const sku = skus.get(id)
+            if (sku) sku.qty += delta
+          }
+
+          return { skus, changeQty }
+        })(null, store)
+
+        // the live records are moved into the container created by the new
+        // module instead of keeping the old Map
+        expect(store.skus.get('sku-1')).toEqual({ qty: 2, version: 'v1' })
+        expect(store.skus.get('sku-2')).toEqual({ qty: 4, version: 'v1' })
+        expect(store.$state.skus).toBe(store.skus)
+
+        // the action installed from the new module must mutate the same Map
+        // the store and the UI read
+        store.changeQty('sku-1', -1)
+        expect(store.skus.get('sku-1').qty).toBe(1)
+        expect(store.$state.skus.get('sku-1').qty).toBe(1)
+
+        store.changeQty('sku-1', 2)
+        expect(store.skus.get('sku-1').qty).toBe(3)
+        expect(store.$state.skus.get('sku-1').qty).toBe(3)
+      })
+
+      it('migrates reactive Set records into the new container on HMR', () => {
+        const useStore = defineStore('id', () => {
+          const tags = reactive(new Set<string>(['a']))
+
+          function addTag(tag: string) {
+            tags.add(tag)
+          }
+
+          return { tags, addTag }
+        })
+        const store: any = useStore()
+
+        store.addTag('b')
+        store.tags.add('c')
+        expect([...store.tags]).toEqual(['a', 'b', 'c'])
+
+        // simulate a HMR with the same Set definition
+        defineStore('id', () => {
+          const tags = reactive(new Set<string>(['a']))
+
+          function addTag(tag: string) {
+            tags.add(tag)
+          }
+
+          return { tags, addTag }
+        })(null, store)
+
+        expect([...store.tags]).toEqual(['a', 'b', 'c'])
+        expect(store.$state.tags).toBe(store.tags)
+
+        // the new action adds to the same Set the store and the UI read
+        store.addTag('d')
+        expect([...store.tags]).toEqual(['a', 'b', 'c', 'd'])
+        expect([...store.$state.tags]).toEqual(['a', 'b', 'c', 'd'])
+      })
     })
 
     describe('actions', () => {
