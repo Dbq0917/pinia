@@ -309,6 +309,51 @@ describe('Subscriptions', () => {
         expect(spy1).toHaveBeenCalledTimes(3)
         expect(spy2).toHaveBeenCalledTimes(6)
       })
+
+      it('keeps subscriptions independent across scopes', async () => {
+        const pinia = createPinia()
+        setActivePinia(pinia)
+        const spy = vi.fn()
+
+        const wrapper1 = mount(
+          {
+            setup() {
+              const store = useStore()
+              store.$subscribe(spy, { flush: 'sync' })
+            },
+            template: `<p/>`,
+          },
+          { global: { plugins: [pinia] } }
+        )
+
+        const wrapper2 = mount(
+          {
+            setup() {
+              const store = useStore()
+              store.$subscribe(spy, { flush: 'sync' })
+            },
+            template: `<p/>`,
+          },
+          { global: { plugins: [pinia] } }
+        )
+
+        const store = useStore()
+
+        store.user = 'first'
+        expect(spy).toHaveBeenCalledTimes(2)
+
+        wrapper1.unmount()
+        await nextTick()
+
+        store.user = 'second'
+        expect(spy).toHaveBeenCalledTimes(3)
+
+        wrapper2.unmount()
+        await nextTick()
+
+        store.user = 'third'
+        expect(spy).toHaveBeenCalledTimes(3)
+      })
     })
 
     it('subscribe is post by default', async () => {

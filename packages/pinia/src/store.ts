@@ -52,6 +52,7 @@ import { setActivePinia, piniaSymbol, Pinia, activePinia } from './rootStore'
 import { IS_CLIENT } from './env'
 import { patchObject } from './hmr'
 import { addSubscription, triggerSubscriptions, noop } from './subscriptions'
+import type { Subscription } from './subscriptions'
 import { diagnostics } from './diagnostics'
 
 const fallbackRunWithContext = (fn: () => unknown) => fn()
@@ -269,8 +270,10 @@ function createSetupStore<
   // internal state
   let isListening: boolean // set to true at the end
   let isSyncListening: boolean // set to true at the end
-  let subscriptions: Set<SubscriptionCallback<S>> = new Set()
-  let actionSubscriptions: Set<StoreOnActionListener<Id, S, G, A>> = new Set()
+  let subscriptions: Set<Subscription<SubscriptionCallback<S>>> = new Set()
+  let actionSubscriptions: Set<
+    Subscription<StoreOnActionListener<Id, S, G, A>>
+  > = new Set()
   let debuggerEvents: DebuggerEvent[] | DebuggerEvent
   const initialState = pinia.state.value[$id] as UnwrapRef<S> | undefined
 
@@ -444,25 +447,28 @@ function createSetupStore<
     _p: pinia,
     // _s: scope,
     $id,
-    $onAction: addSubscription.bind(null, actionSubscriptions),
+    $onAction: (
+      callback: StoreOnActionListener<Id, S, G, A>,
+      detached?: boolean
+    ) => addSubscription(actionSubscriptions, callback, detached) || noop,
     $patch,
     $reset,
     $subscribe(callback, options = {}) {
       // avoid setting up multiple watchers for the same callback
       // https://github.com/vuejs/pinia/issues/3143
-      if (subscriptions.has(callback)) {
-        if (__DEV__) {
-          diagnostics.PINIA_R1007({ id: $id })
-        }
-        return noop
-      }
-
       const removeSubscription = addSubscription(
         subscriptions,
         callback,
         options.detached,
         () => stopWatcher()
       )
+      if (!removeSubscription) {
+        if (__DEV__) {
+          diagnostics.PINIA_R1007({ id: $id })
+        }
+        return noop
+      }
+
       const stopWatcher = scope.run(() =>
         watch(
           () => pinia.state.value[$id] as UnwrapRef<S>,
